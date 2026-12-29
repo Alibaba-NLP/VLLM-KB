@@ -42,28 +42,19 @@ def _random_sample(a, b, p):
     
     return sampled_item
 
+def _parse_decision(value, threshold):
+    if value is True or value == 'true':
+        return 1
+    if value is False or value == 'false':
+        return 0
+    if isinstance(value, float) and 1 <= value <= 5:
+        return int(value >= threshold)
+    return None
+
+
 def _count_rag_ratio(search_decision_file, args):
-    rag_cnt, no_rag_cnt, err_output = 0.,0.,0.
-    with open(search_decision_file) as f:
-        lines = f.readlines()
-    for line in lines:
-        s_d_dict = json.loads(line)
-
-        if s_d_dict['search_decision'] == 'true':
-            rag_cnt += 1
-        elif s_d_dict['search_decision'] == 'false':
-            no_rag_cnt += 1
-
-        elif type(s_d_dict['search_decision']) is float:
-            if s_d_dict['search_decision'] >= args.rag_threshold:
-                rag_cnt += 1
-            else:
-                no_rag_cnt += 1
-        
-        else:
-            no_rag_cnt += 1
-
-    return rag_cnt/len(lines)
+    decisions = get_search_decision(search_decision_file, args)
+    return sum(decisions) / len(decisions) if decisions else 0.0
 
 
 def combin_metric_randomly(metric_dict_rag, metric_dict_norag, search_decision_file, args):
@@ -125,25 +116,13 @@ def get_search_decision(search_decision_file, args):
         search_decision = f.readlines()
         search_decision = [json.loads(i) for i in search_decision]
     
-    err_output = 0
-    for s_d in search_decision:
-        if s_d['search_decision'] == 'true' or s_d['search_decision'] is True:
-            ret.append(1)
-        elif s_d['search_decision'] == 'false' or s_d['search_decision'] is False:
-            ret.append(0)
-
-        elif type(s_d['search_decision']) is float:
-            if 5 >= s_d['search_decision'] >= args.rag_threshold:
-                ret.append(1)
-            elif args.rag_threshold > s_d['search_decision'] >= 1:
-                ret.append(0)
-        
-        else:
-            err_output += 1
-            _s = s_d['search_decision']
-            print(f"Warning: search decision of wrong format: {_s}")
-            print(f"Default to false")
-            ret.append(0)
+    for row in search_decision:
+        value = row['search_decision']
+        decision = _parse_decision(value, args.rag_threshold)
+        if decision is None:
+            print(f"Warning: invalid search decision {value}, defaulting to false")
+            decision = 0
+        ret.append(decision)
     return ret
 
 
@@ -169,29 +148,18 @@ def combine_results_file(results_file_rag, results_file_no_rag, search_decision_
 
     if len(res_rag) == len(res_no_rag) == len(search_decision):
         for line_rag, line_no_rag, s_d in zip(res_rag, res_no_rag, search_decision):
-            s_d_dict = json.loads(s_d)
-            # breakpoint()
-            if s_d_dict['search_decision'] == 'true':
-                rag_cnt += 1
-                selected = line_rag if args.search_decision == 'default' else _random_sample(line_rag, line_no_rag, rag_ratio)
-            elif s_d_dict['search_decision'] == 'false':
-                no_rag_cnt += 1
-                selected = line_no_rag if args.search_decision == 'default' else _random_sample(line_rag, line_no_rag, rag_ratio)
-
-            elif type(s_d_dict['search_decision']) is float:
-                if 5 >= s_d_dict['search_decision'] >= args.rag_threshold:
-                    rag_cnt += 1
-                    selected = line_rag if args.search_decision == 'default' else _random_sample(line_rag, line_no_rag, rag_ratio)
-                elif args.rag_threshold > s_d_dict['search_decision'] >= 1:
-                    no_rag_cnt += 1
-                    selected = line_no_rag if args.search_decision == 'default' else _random_sample(line_rag, line_no_rag, rag_ratio)
-            
-            else:
+            value = json.loads(s_d)['search_decision']
+            decision = _parse_decision(value, args.rag_threshold)
+            if decision is None:
                 err_output += 1
-                _s = s_d_dict['search_decision']
-                print(f"Warning: search decision not true or false: {_s}")
-                print(f"Default to false")
+                print(f"Warning: invalid search decision {value}, defaulting to false")
                 selected = line_no_rag
+            else:
+                rag_cnt += decision
+                no_rag_cnt += 1 - decision
+                selected = line_rag if decision else line_no_rag
+                if args.search_decision != 'default':
+                    selected = _random_sample(line_rag, line_no_rag, rag_ratio)
 
             combined_according_to_search_decision.append(selected)
     else:
